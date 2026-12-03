@@ -7,37 +7,24 @@ from typing import Any, Dict, List, Tuple
 import utils
 
 
-# ---------------------------------------------------------------------------
-# Progreso: callback en vez de print() directo (Plan Maestro, Semana 2, A1).
-#
-# Backend/main.py (CLI/subproceso) sigue funcionando exactamente igual que
-# antes: si nadie llama a set_progress_callback(), _emit_progress() cae de
-# vuelta a utils.emit_progress() (print a stdout), que es lo que Unity leía
-# vía subprocess.
-#
-# Backend/server.py (servidor persistente) llama a set_progress_callback()
-# una sola vez en su startup, con un callback que empuja a una queue.Queue
-# thread-safe (ver utils.create_progress_queue()) — así GET /simulate/stream
-# puede leer el progreso en vivo sin que este módulo sepa nada de FastAPI/SSE.
-# ---------------------------------------------------------------------------
-
+# Progress sink. Without a registered callback, progress goes to stdout through
+# utils.emit_progress(), which is what main.py (CLI) relies on. A persistent
+# server registers a callback instead.
 progress_callback = None
 
 
 def set_progress_callback(fn):
-    """
-    Registra un callback que se llama con cada línea de progreso.
+    """Registers the callback invoked with every progress payload.
 
-    Parámetros:
-        fn: función(payload: dict) -> None
+    Args:
+        fn: Callable taking the payload dict, or None to restore stdout output.
     """
     global progress_callback
     progress_callback = fn
 
 
 def _emit_progress(payload: Dict[str, Any]) -> None:
-    """Emite una línea de progreso al callback registrado, o si no hay
-    ninguno (ejecución CLI vía main.py), cae de vuelta a utils.emit_progress()."""
+    """Sends a progress payload to the registered callback, or to stdout."""
     if progress_callback is not None:
         progress_callback(payload)
     else:

@@ -26,19 +26,14 @@ public class LaserSource : MonoBehaviour
         uvLaser.endColor = uv;
     }
 
-    // Fase 3.3 del Plan Maestro (interacción física diegética): estos métodos públicos
-    // reemplazan el toggle por teclado (antes: Input.GetKeyDown(KeyCode.Space) en Update()).
-    // Quedan listos para conectarse desde el Inspector a un componente de colisión física
-    // sobre el láser (p. ej. un collider/XR interactable que se agregará más adelante).
-
-    /// <summary>Alterna el estado del láser: lo apaga si está prendido, lo prende si está apagado.</summary>
+    /// <summary>Switches the laser off if it is on, and on if it is off.</summary>
     public void ToggleLaser()
     {
         if (_isActive) TurnOff();
         else TurnOn();
     }
 
-    /// <summary>Prende el láser y activa el cristal BBO al que apunta.</summary>
+    /// <summary>Turns the laser on and activates the BBO crystal it points at.</summary>
     public void TurnOn()
     {
         _isActive = true;
@@ -50,7 +45,7 @@ public class LaserSource : MonoBehaviour
         crystal.ActivateCrystal();
     }
 
-    /// <summary>Apaga el láser y desactiva el cristal BBO.</summary>
+    /// <summary>Turns the laser off and deactivates the BBO crystal.</summary>
     public void TurnOff()
     {
         _isActive = false;

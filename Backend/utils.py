@@ -108,22 +108,16 @@ def emit_progress(payload: Dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 def create_progress_queue() -> Tuple["queue.Queue", Callable[[Dict[str, Any]], None]]:
-    """
-    Crea una cola thread-safe para pasar progreso desde simulator.py (que
-    corre dentro de un hilo del threadpool de FastAPI cuando lo llama
-    Backend/server.py, ver POST /simulate) hacia el generador async que
-    atiende GET /simulate/stream.
+    """Creates a thread-safe progress queue and the callback that fills it.
 
-    queue.Queue es la elección correcta aquí porque ya es thread-safe por
-    diseño; asyncio.Queue no lo es cuando se escribe desde un hilo distinto
-    al del event loop (haría falta loop.call_soon_threadsafe en cada put,
-    que es justo la complejidad que queue.Queue evita).
+    ``queue.Queue`` is used instead of ``asyncio.Queue`` because the producer
+    runs in a worker thread, and ``asyncio.Queue`` is not safe to write from a
+    thread other than the event loop's.
 
-    Retorna:
-        (queue, callback) — registrar `callback` con
-        simulator.set_progress_callback(callback), y leer de `queue` desde
-        el generador SSE con queue.get(timeout=...) (idealmente sin bloquear
-        el event loop — ver Backend/server.py::_progress_stream()).
+    Returns:
+        A ``(queue, callback)`` pair. Register ``callback`` with
+        ``set_progress_callback`` and read from ``queue`` without blocking the
+        event loop, for example through ``asyncio.to_thread``.
     """
     q: "queue.Queue" = queue.Queue()
 

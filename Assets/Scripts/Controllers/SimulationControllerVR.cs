@@ -11,12 +11,8 @@ public class SimulationControllerVR : MonoBehaviour
     [SerializeField] private SSEStreamReader sseStreamReader;
 
     [Header("Simulation parameters")]
-    // Valores por defecto = mismos defaults que Backend/simulator.py::validate_params().
-    // POST /simulate (Backend/server.py::SimulationParameters) los exige explícitamente
-    // (no tienen default en el Pydantic model), así que ya no pueden quedar implícitos
-    // como antes con input.json ausente. Esto cubre, de forma mínima, el entregable
-    // "Generación Dinámica de Parámetros" del Plan Maestro (Fase 1.2): quedan en memoria,
-    // editables desde el Inspector, sin volver a escribir input.json.
+    // Defaults match Backend/simulator.py::validate_params(). POST /simulate requires both
+    // values explicitly, so they live here instead of in an input.json file.
     [SerializeField] private int numPulses = 2000;
     [SerializeField] private int numRuns = 5;
 
@@ -105,11 +101,7 @@ public class SimulationControllerVR : MonoBehaviour
 
         string parametersJson = $"{{\"num_pulses\": {numPulses}, \"num_runs\": {numRuns}}}";
 
-        // Se abre el stream antes del POST para no perder progreso temprano.
-        // (En la práctica, el servidor mantiene la cola de progreso desde el
-        // startup, independientemente de cuándo se conecte un cliente GET, así
-        // que el orden exacto no es crítico — pero conectar primero da
-        // feedback visual inmediato de "conectado" antes de lanzar la corrida.)
+        // The stream is opened before the POST so early progress is not missed.
         sseStreamReader.StartListening();
         simulationClient.StartSimulation(parametersJson, experimentName);
     }
@@ -140,11 +132,8 @@ public class SimulationControllerVR : MonoBehaviour
 
     private void HandleStreamError(string errorMessage)
     {
-        // No fatal: el POST puede seguir completándose aunque el stream de
-        // progreso falle o no esté disponible todavía (p. ej. mientras
-        // GET /simulate/stream sigue en borrador — ver A2 en
-        // SEMANA_2_ENTREGABLES.md). Solo se registra como advertencia.
-        UnityEngine.Debug.LogWarning($"[SimulationControllerVR] SSE stream error (progreso en vivo no disponible): {errorMessage}");
+        // Not fatal: the POST can still complete when the progress stream fails.
+        UnityEngine.Debug.LogWarning($"[SimulationControllerVR] SSE stream error (live progress unavailable): {errorMessage}");
     }
 
     private void ProcessProgressLine(string line)

@@ -1,4 +1,4 @@
-# Backend/.dockerignore — contexto de build para Backend/Dockerfile.
+# Build context exclusions for Backend/Dockerfile.
 
 __pycache__/
 *.pyc
@@ -6,16 +6,14 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 
-# Salidas generadas por cada corrida del simulador (mismo criterio que el
-# .gitignore de la raíz del repo: no pertenecen ni al repo ni a la imagen).
+# Per-run outputs, ignored by the repository as well.
 output.json
 *.csv
 
-# Documentación de diseño (ver A1/A2 en Docs/04_Plan_Maestro_Migracion.md),
-# no código que server.py o simulator.py importen.
+# Design templates that no module imports.
 *.stub
 
-# Secretos locales — nunca deben terminar dentro de una imagen.
+# Local secrets must never end up inside an image.
 .env
 
 .git/

@@ -3,8 +3,6 @@ using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.Serialization;
 using TMPro;
-// Scene navigation now goes through SceneController (Fase 1.1 del Plan Maestro)
-// instead of calling UnityEngine.SceneManagement.SceneManager directly from here.
 
 public class DialogueManager : MonoBehaviour
 {
@@ -125,9 +123,7 @@ public class DialogueManager : MonoBehaviour
         // When pointing with the controller, Unity tints it automatically, no extra code.
     }
 
-    // Fase 1.1 del Plan Maestro: la navegación entre escenas ya no vive dispersa
-    // aquí — se delega al singleton centralizado SceneController, que además
-    // registra qué experimento eligió el usuario (SceneController.CurrentExperiment).
+    // Navigation goes through SceneController, which also records the chosen experiment.
     void SelectOption(int option)
     {
         if (option == 0)
