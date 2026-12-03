@@ -41,21 +41,22 @@ Cada corrida ejecuta el mismo cálculo probabilístico que describiría el exper
 
 (ver `Docs/00_Overview_Arquitectura.md` y `Docs/04_Plan_Maestro_Migracion.md` para el detalle completo)
 
-**Lo que corre hoy en producción** es un patrón subprocess + streaming por `stdout` + intercambio de archivos: Unity escribe `input.json`, lanza `python main.py <experimento>` como subproceso, lee el progreso línea por línea desde `stdout` en tiempo real, y al terminar lee `output.json`. Es un patrón sencillo, sin dependencias de red, y jecutado para un experimento que corre localmente en la misma máquina que el visor VR.
+**El flujo actual de Unity** es cliente-servidor: Unity envía `POST /simulate` al backend FastAPI y recibe el progreso en vivo por Server-Sent Events (`GET /simulate/stream`), sin lanzar ningún subproceso ni escribir `input.json`. El patrón anterior (subproceso + `stdout` + `input.json`/`output.json`) sigue funcionando por línea de comandos con `python Backend/main.py <experimento>`. **Ninguno de los dos flujos de red se ha verificado todavía en el visor físico**; ver `Docs/04_Plan_Maestro_Migracion.md` §5.2.
 
 **El objetivo oficial de arquitectura**, según el `PLAN_MAESTRO_10_SEMANAS` (ahora versionado en `Docs/04_Plan_Maestro_Migracion.md`), es migrar esto a una arquitectura de red centralizada en tres fases: **Fase 1** (FastAPI + Server-Sent Events, `SceneController` como punto único de navegación, contenerización con Docker), **Fase 2** (WebSockets para interacción física en tiempo real, `SimulationSession`, validación de mesa vía `TableValidator`), y **Fase 3** (nuevos experimentos, interfaces diegéticas, acabado visual con URP/PBR/Lightmapping). Esta migración es precisamente lo que habilita, a futuro, que el laboratorio deje de depender de que el backend corra en la misma máquina que el visor VR — el paso necesario para que el acceso remoto real (backend en un servidor, estudiante conectándose desde cualquier lugar) sea posible.
 
-La migración: **Semana 1 (2026-08-26)** quedó completada — `SceneController.cs` como singleton de navegación, reestructuración de `Assets/Scripts/` por capas, y un borrador funcional de `Backend/server.py` con `POST /simulate` (FastAPI) y un placeholder de SSE. El patrón de subproceso sigue siendo el que efectivamente ejecuta cada corrida mientras dure la transición — no se retira hasta que la Fase 1, y luego la Fase 2, estén completas. El avance semana a semana se documenta en `Docs/04_Plan_Maestro_Migracion.md` §5.
+Estado de la migración al 2026-12-03 (detalle en `Docs/04_Plan_Maestro_Migracion.md` §5 y §5.2): **Fase 1** — código completo (`SceneController`, `POST /simulate`, SSE real, cliente `UnityWebRequest`, Docker), sin verificar en el visor ni con `docker build`. **Fase 2** — escrita, no probada en Unity: sesión y canal WebSocket en el backend (con 45 pruebas automáticas), cliente `SimulationSocketClient` y validación de mesa en Unity (sin compilar, y sin cablear en ninguna escena). **Fase 3** — no iniciada. La fecha límite del replan (2026-11-25) ya venció; la decisión de nuevas fechas está abierta.
 
 ## Qué ya está construido y funcionando
 
 - Motor de física Grangier completo (SPDC, HWP, beamsplitter, cálculo de g²) con Monte Carlo y topes de seguridad, en `Backend/simulator.py`.
 - Módulo de Wave Interference en `Backend/wave_simulator.py` (visibilidad aún como placeholder fijo, declarado explícitamente en el propio código).
 - Tres escenas VR navegables: introducción con selección de experimento, configuración de 2 detectores y configuración de 3 detectores.
-- Pipeline óptico interactivo en VR (fuente láser, cristal BBO, beamsplitter, detectores) con XR Interaction Toolkit.
+- Pipeline óptico (fuente láser, cristal BBO, beamsplitter, detectores) con cascada de activación en C#. `LaserSource` expone `TurnOn()`/`TurnOff()`/`ToggleLaser()`, pero todavía ningún evento de escena los dispara. Un botón XR (`Boton`) ya lanza la simulación.
 - `SceneController.cs`: singleton centralizado de navegación y estado del experimento actual.
-- Streaming de progreso en tiempo real desde Python hacia la UI de Unity vía `stdout`, con parseo a un DTO (`ProgressLine`) pensado para sobrevivir el cambio de transporte de red en las siguientes fases.
-- Borrador funcional de API en FastAPI (`Backend/server.py`, endpoint `POST /simulate`).
+- Streaming de progreso en vivo por Server-Sent Events desde el backend hacia la UI de Unity (código completo; pendiente de verificar en el visor), con parseo a un DTO (`ProgressLine`) pensado para sobrevivir el cambio de transporte.
+- Canal WebSocket del backend (`/ws/simulation`) con sesión por conexión, validación de mesa y cancelación, probado a nivel de lógica y de protocolo; el cliente Unity existe pero no se ha compilado ni probado.
+- API FastAPI (`Backend/server.py`): `POST /simulate`, `GET /simulate/stream` (SSE) y `WS /ws/simulation`, más `Dockerfile` y `docker-compose.yml` (sin construir todavía).
 - Documentación técnica completa y versionada en `Docs/` (arquitectura real, frontend, backend, brechas de cumplimiento, plan de migración y estándares de código).
 
 ## Herramientas
@@ -82,9 +83,9 @@ La migración: **Semana 1 (2026-08-26)** quedó completada — `SceneController.
 │   │   ├── Controllers/                # Simulation logic
 │   │   ├── Managers/                   # SceneController (singleton) y otros managers
 │   │   ├── Models/                     # DTOs mapped to snake_case
-│   │   ├── Networking/                 # Cliente de red (en construcción, Fase 1/2)
-│   │   ├── XR/                         # Socket and Grab interactors
-│   │   ├── WebSocket/                  # Cliente WebSocket (Fase 2)
+│   │   ├── Networking/                 # Cliente HTTP y SSE (Fase 1)
+│   │   ├── XR/                         # Validación de mesa con XR Sockets (Fase 2, sin compilar en Unity)
+│   │   ├── WebSocket/                  # Cliente WebSocket (Fase 2, sin compilar en Unity)
 │   │   ├── Interfaces/                 # Contratos compartidos
 │   │   ├── Utils/                      # Helpers and Volumetric Lines
 │   │   └── Editor/                     # Herramientas de editor
@@ -93,7 +94,10 @@ La migración: **Semana 1 (2026-08-26)** quedó completada — `SceneController.
 │
 ├── Backend/                             # Python Server (Physics Engine)
 │   ├── main.py                         # Dispatcher CLI (subproceso, vigente hoy)
-│   ├── server.py                       # FastAPI — borrador de la migración (Fase 1)
+│   ├── server.py                       # FastAPI: POST /simulate, SSE y WebSocket
+│   ├── session.py                      # SimulationSession (estado por conexión WebSocket)
+│   ├── ws_handler.py                   # Bucle asíncrono de conexión WebSocket
+│   ├── tests/                          # Pruebas de sesión, WebSocket y SSE
 │   ├── simulator.py                    # Grangier experiment logic (SPDC, HWP, g²)
 │   ├── wave_simulator.py               # Wave interference calculations
 │   ├── utils.py                        # I/O, streaming de progreso, helpers
@@ -104,7 +108,8 @@ La migración: **Semana 1 (2026-08-26)** quedó completada — `SceneController.
     ├── 01_Frontend_Unity.md                # Inventario de scripts, escenas y DTOs
     ├── 02_Backend_Python.md                # Detalle de main.py, utils.py, simuladores
     ├── 03_Cumplimiento_y_Brechas.md         # Brechas frente a los estándares del equipo
-    ├── 04_Plan_Maestro_Migracion.md         # Plan de 10 semanas hacia FastAPI/SSE/WebSockets
+    ├── 04_Plan_Maestro_Migracion.md         # Plan de migración, replan y estado real (§5.2)
+    ├── 05_Guia_Visor_Wireless.md            # Pasos físicos para conectar el visor por Wi-Fi
     └── ESTANDARES_DOCUMENTACION_TECNICA.md  # Guía de estándares de código y documentación
 ```
 

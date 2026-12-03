@@ -49,7 +49,7 @@ Para garantizar la escalabilidad y evitar conflictos en la integración, todo el
 
 El proyecto combina un cliente Unity (VR) y un motor de física en Python. Ambos viven en el mismo repositorio pero deben mantenerse claramente separados en la raíz.
 
-**Arquitectura en transición (Semana 1/10 del Plan Maestro, iniciada 2026-08-26)**: hoy en producción, Unity lanza `Backend/main.py` como **subproceso** por cada corrida (`python main.py <experimento>`), con `input.json` como entrada, progreso en vivo leído línea por línea desde el `stdout` del proceso (un objeto JSON por línea), y el resultado final en `output.json` (escrito de forma atómica). Este patrón (detallado en `Docs/00_Overview_Arquitectura.md` §2 y `Docs/02_Backend_Python.md`) **sigue vigente y no se retira de golpe** — coexiste con la migración mientras dura la transición de fases.
+**Arquitectura en transición (Plan Maestro, iniciado 2026-08-26)**: el patrón original es que Unity lance `Backend/main.py` como **subproceso** por cada corrida (`python main.py <experimento>`), con `input.json` como entrada, progreso en vivo leído línea por línea desde el `stdout` del proceso (un objeto JSON por línea), y el resultado final en `output.json` (escrito de forma atómica). Ese patrón (detallado en `Docs/00_Overview_Arquitectura.md` §2 y `Docs/02_Backend_Python.md`) **sigue vigente para el uso por línea de comandos** y no se retira de golpe, pero **Unity ya no lo usa**: el cliente Unity habla con `Backend/server.py` por HTTP y SSE, y el canal WebSocket de la Fase 2 está escrito y sin verificar en el visor (estado en `Docs/04_Plan_Maestro_Migracion.md` §5.2).
 
 El **objetivo oficial del proyecto** (Plan Maestro, 10 semanas — ver `Docs/04_Plan_Maestro_Migracion.md` para el plan completo, el cronograma semana a semana y el estado de avance) es migrar ese subproceso local a una arquitectura de red centralizada, en 3 fases: **Fase 1** (esta) — infraestructura de red: `Backend/server.py` expone la misma lógica de `simulator.py`/`utils.py` vía **FastAPI**, primero con un endpoint `POST` síncrono y, como paso intermedio hacia progreso en vivo, un endpoint `StreamingResponse` de **Server-Sent Events (SSE)**; y del lado de Unity, el Singleton `SceneController` (ver 5.11) centraliza la navegación y el estado del experimento como paso previo a alojar ahí el futuro cliente de red. **Fase 2** — sustituir SSE por **WebSockets** (sesión persistente vía una futura `SimulationSession`) para progreso bidireccional en tiempo real. **Fase 3** — expansión de experimentos y fidelidad visual sobre esa base ya centralizada. Mientras el Backend siga aceptando ambos caminos (subproceso CLI y HTTP), agregar un experimento nuevo debe registrarse en ambos dispatchers (`main.py` y `server.py`) para no crear una brecha entre los dos.
 
@@ -60,7 +60,10 @@ proyecto_root/
 ├── ProjectSettings/           # Configuración de Unity (versionar)
 ├── Backend/                   # Motor de física en Python — subproceso CLI vigente + API FastAPI en migración (Fase 1)
 │   ├── main.py                 # Dispatcher CLI (vigente): lee argv/input.json, despacha al módulo del experimento, escribe output.json
-│   ├── server.py                # Dispatcher HTTP (Fase 1, en construcción): FastAPI — POST /simulate (funcional) + GET /simulate/stream (borrador SSE)
+│   ├── server.py                # Dispatcher HTTP: FastAPI — POST /simulate + GET /simulate/stream (SSE) + WS /ws/simulation
+│   ├── session.py               # SimulationSession: estado y mensajes de una conexión WebSocket (Fase 2.1)
+│   ├── ws_handler.py            # Bucle asíncrono de conexión WebSocket (Fase 2.1)
+│   ├── tests/                   # Pruebas (unittest y scripts de integración; ver 9.2)
 │   ├── requirements.txt         # Dependencias — fastapi, uvicorn[standard] (agregado en Fase 1)
 │   ├── utils.py                 # I/O compartido: escritura atómica, lectura con reintentos, validación, streaming de progreso
 │   ├── simulator.py             # Experimento Grangier (HWP)
@@ -79,7 +82,7 @@ proyecto_root/
 └── README.md
 ```
 
-**Pendiente recomendado**: `Backend/tests/` con la suite `pytest` de la sección 9.2 (sigue sin existir). `requirements.txt` ya se agregó en esta fase (ver arriba); todavía no fija versiones exactas de `fastapi`/`uvicorn` — evaluar pinning una vez que el endpoint SSE deje de ser un borrador. Cualquier experimento nuevo debería sumar al menos un test ahí antes de integrarse a los dispatchers de `main.py`/`server.py`.
+**Pendiente recomendado**: `requirements.txt` todavía no fija versiones exactas de `fastapi`/`uvicorn`; evaluar pinning cuando se pueda levantar el servidor y comprobar una combinación concreta. `Backend/tests/` ya existe (ver 9.2). Cualquier experimento nuevo debería sumar al menos un test ahí antes de integrarse a los dispatchers de `main.py`/`server.py`.
 
 **Regla clave**: nunca mezclar archivos sueltos en la raíz. Si aparece un `.py`, `.json` de datos, o script suelto en `proyecto_root/` fuera de `Backend/`, debe moverse a su carpeta correspondiente en el siguiente commit disponible.
 
@@ -94,12 +97,12 @@ Assets/
 ├── Scripts/
 │   ├── Controllers/          # Controladores principales de escena/simulación (p. ej. LaserSource, BboCrystal, SimulationControllerVR)
 │   ├── Managers/              # Gestores (SceneController, DialogueManager, SimulationUIController — ver 5.11)
-│   ├── Networking/             # Fase 1.3/1.4: cliente HTTP/SSE hacia Backend/server.py (UnityWebRequest) — vacía hasta que se implemente
+│   ├── Networking/             # Fase 1.3/1.4: cliente HTTP/SSE hacia Backend/server.py (UnityWebRequest)
 │   ├── Interfaces/            # Interfaces (IOpticalComponent, etc.)
 │   ├── Models/                 # DTOs y estructuras de datos (p. ej. GrangierDataReader)
 │   ├── Utils/                  # Utilidades y helpers
-│   ├── WebSocket/              # Fase 2: cliente WebSocket (NativeWebSocket) — vacía hasta esa fase
-│   ├── XR/                     # Lógica de interacción VR (sockets, grabbers) — vacía hasta que se muevan/agreguen scripts XR dedicados
+│   ├── WebSocket/              # Fase 2: cliente WebSocket (SimulationSocketClient, protocolo, transporte NativeWebSocket)
+│   ├── XR/                     # Lógica de interacción VR (TableValidator, TablePiece, TableSocketBinding)
 │   └── Editor/                 # Scripts exclusivos del editor
 ├── Models/                    # Archivos .fbx importados (modelos 3D)
 ├── Materials/                  # Archivos .mat (materiales Unity)
@@ -351,7 +354,7 @@ A partir de la Semana 1 del Plan Maestro, `SceneController` (en `Managers/`) es 
 
 - Patrón: Singleton con auto-instanciación perezosa (lazy self-instantiation) vía una propiedad estática `Instance` que crea su propio `GameObject` con `DontDestroyOnLoad()` si todavía no existe una instancia — así no es obligatorio arrastrarlo a mano a ninguna escena ni editar los `.unity` para que funcione.
 - `Awake()` debe reforzar la unicidad del singleton (`Destroy(gameObject)` si ya existe otra instancia), por si el objeto también se colocó manualmente en una escena.
-- Este singleton es también el lugar designado para alojar, en las Fases 1.3/1.4, el futuro cliente de red (HTTP/SSE hacia `Backend/server.py`, y más adelante WebSocket) — ver el `TODO` marcado al final de `SceneController.cs`. Cualquier lógica de comunicación con el Backend que hoy vive dispersa en `SimulationControllerVR.RunPythonProcess()` debe migrar hacia acá cuando se implemente esa fase, no duplicarse en otro script.
+- La comunicación con el Backend vive hoy en componentes propios (`SimulationClient`, `SSEStreamReader` y `SimulationSocketClient`) en lugar de en este singleton. Cualquier lógica nueva de red debe ir en esa capa (`Networking/`, `WebSocket/`) y no duplicarse en otro script.
 
 ```csharp
 // Correcto — UI delega la navegación al singleton centralizado
@@ -367,7 +370,7 @@ SceneManager.LoadScene("Scene_DosDet");
 
 El motor de física en Python debe seguir **PEP 8**, priorizando claridad en el procesamiento matemático y en el contrato de datos que cruza hacia Unity (`input.json` / `output.json` / líneas de progreso por `stdout`, y ahora también el body/response de `server.py`). Todo el código Python vive dentro de `Backend/` (ver sección 2), nunca en la raíz del repositorio.
 
-**Dos dispatchers conviven durante la migración (Fase 1 del Plan Maestro)**: `main.py` es el dispatcher CLI vigente — cada corrida es una invocación de proceso independiente (`python main.py <experimento>`), lanzada por Unity, con vida útil igual a la de esa corrida (arquitectura completa en `Docs/00_Overview_Arquitectura.md` §2 y `Docs/02_Backend_Python.md`). `server.py` es el nuevo dispatcher HTTP (FastAPI), en construcción — expone la misma lógica de los módulos de experimento (`simulator.py`, etc.) vía `POST /simulate`, y trae un borrador de `GET /simulate/stream` (SSE) todavía no conectado al progreso real. Ambos dispatchers deben llamar a la misma función `run(params)` de cada módulo de experimento — nunca duplicar la lógica de física entre los dos.
+**Dos dispatchers conviven durante la migración**: `main.py` es el dispatcher CLI — cada corrida es una invocación de proceso independiente (`python main.py <experimento>`), lanzada por Unity, con vida útil igual a la de esa corrida (arquitectura completa en `Docs/00_Overview_Arquitectura.md` §2 y `Docs/02_Backend_Python.md`). `server.py` es el nuevo dispatcher HTTP (FastAPI), en construcción — expone la misma lógica de los módulos de experimento (`simulator.py`, etc.) vía `POST /simulate`, y trae un borrador de `GET /simulate/stream` (SSE) todavía no conectado al progreso real. Ambos dispatchers deben llamar a la misma función `run(params)` de cada módulo de experimento — nunca duplicar la lógica de física entre los dos.
 
 ### 6.1 Archivos, Módulos y Paquetes
 
@@ -376,7 +379,9 @@ El motor de física en Python debe seguir **PEP 8**, priorizando claridad en el 
 ```
 Backend/
 ├── main.py              # Dispatcher CLI (vigente) — una invocación por corrida, mapea nombre de experimento → módulo
-├── server.py             # Dispatcher HTTP (Fase 1, en construcción) — FastAPI, mismo mapeo EXPERIMENTS → módulo
+├── server.py             # Dispatcher HTTP — FastAPI, mismo mapeo EXPERIMENTS → módulo
+├── session.py            # SimulationSession — estado por conexión WebSocket
+├── ws_handler.py         # Bucle asíncrono de conexión WebSocket
 ├── requirements.txt      # fastapi, uvicorn[standard] (agregado en Fase 1)
 ├── utils.py              # I/O compartido: write_json_atomic(), read_input_with_retries(), validate_*(), emit_progress()
 ├── simulator.py           # Experimento Grangier (HWP)
@@ -385,7 +390,7 @@ Backend/
 └── output.json             # Generado en runtime por Python (gitignored) — solo lo usa main.py
 ```
 
-`Backend/tests/` todavía no existe — ver nota de pendientes en la sección 2.
+`Backend/tests/` contiene las pruebas — ver 9.2.
 
 ### 6.2 Variables, Funciones y Parámetros
 
@@ -524,9 +529,9 @@ class Settings(BaseSettings):
 
 ## 7. Comunicación Frontend–Backend (subprocess + stdout + archivos → red, en migración)
 
-**Vigente hoy en producción**: Unity no abre una conexión de red hacia Python. La comunicación completa ocurre en tres canales, todos locales al mismo host: el archivo `input.json` (Unity → Python, escrito antes de lanzar el proceso), el `stdout` del subproceso (Python → Unity, streaming línea por línea mientras corre) y el archivo `output.json` (Python → Unity, leído una vez el proceso termina). Ver el diagrama completo y el ciclo de vida paso a paso en `Docs/00_Overview_Arquitectura.md` §2. Las subsecciones 7.1–7.3 describen este canal vigente y siguen aplicando sin cambios.
+**Canal original, ya no usado por Unity** (vigente solo para `main.py` por línea de comandos): Unity no abría una conexión de red hacia Python. La comunicación completa ocurría en tres canales, todos locales al mismo host: el archivo `input.json` (Unity → Python, escrito antes de lanzar el proceso), el `stdout` del subproceso (Python → Unity, streaming línea por línea mientras corre) y el archivo `output.json` (Python → Unity, leído una vez el proceso termina). Ver el diagrama completo y el ciclo de vida paso a paso en `Docs/00_Overview_Arquitectura.md` §2. Las subsecciones 7.1–7.3 describen este canal original, cuyo contrato de datos (`snake_case`, líneas de progreso, sobre de respuesta) se conserva en el canal de red.
 
-**En construcción (Fase 1 del Plan Maestro)**: ver 7.4 para el canal de red que lo va a reemplazar — hoy limitado a un endpoint `POST` funcional y un borrador de SSE, todavía sin cliente Unity que lo consuma.
+**Canal de red vigente**: ver 7.4 — `POST /simulate`, SSE y WebSocket, con cliente Unity ya escrito (sin verificar en el visor).
 
 ### 7.1 Progreso en vivo por `stdout`
 
@@ -596,9 +601,10 @@ No hay un evento de error de protocolo (no hay protocolo de red); hay dos señal
 
 ### 7.4 Canal de red — FastAPI + SSE (Fase 1, en construcción) → WebSocket (Fase 2, futuro)
 
-- **`POST /simulate`** (`Backend/server.py`): recibe `{ "experiment": "...", "parameters": { ... } }` validado por Pydantic, ejecuta `module.run(params)` — el mismo `run()` que usa `main.py` — y devuelve el mismo sobre `status: "ok"/"error"` de siempre (`utils.build_ok_response()`/`build_error_response()`), ahora como respuesta HTTP en vez de `output.json`. Es funcional hoy; lo que falta es que Unity lo consuma (Fase 1.4, vía `UnityWebRequest`, desde el lugar marcado con `TODO` en `SceneController.cs`).
-- **`GET /simulate/stream`** (SSE, vía `StreamingResponse` con `media_type="text/event-stream"`): **borrador, no funcional todavía**. Hoy emite un único evento de marcador de posición; conectarlo al progreso real de una corrida requiere que los módulos de experimento dejen de depender exclusivamente de `utils.emit_progress()` (que imprime a `stdout`, un supuesto que solo tiene sentido bajo el modelo de subproceso de `main.py`) y puedan alimentar en su lugar una cola/callback consumible por un generador async. Este trabajo queda para la Semana 2 del Plan Maestro — no completar este endpoint antes de esa fase salvo que el equipo decida adelantarlo explícitamente.
-- **Fase 2 (futuro, no iniciado)**: SSE es explícitamente un peldaño intermedio, no el destino final — el Plan Maestro define WebSockets (con una futura `SimulationSession` del lado del servidor y `NativeWebSocket` del lado de Unity) como el transporte definitivo para progreso bidireccional en tiempo real. No invertir en hacer que el SSE de 7.4 sea perfecto si WebSocket lo va a reemplazar pronto — el objetivo de la Fase 1 es solo destrabar la ruta de red, no optimizarla.
+- **`POST /simulate`** (`Backend/server.py`): recibe `{ "experiment": "...", "parameters": { ... } }` validado por Pydantic, ejecuta `module.run(params)` — el mismo `run()` que usa `main.py` — y devuelve el mismo sobre `status: "ok"/"error"` de siempre (`utils.build_ok_response()`/`build_error_response()`), ahora como respuesta HTTP en vez de `output.json`. Unity lo consume con `SimulationClient` (`UnityWebRequest`).
+- **`GET /simulate/stream`** (SSE, vía `StreamingResponse` con `media_type="text/event-stream"`): implementado. Los módulos de experimento emiten el progreso a través de un callback (`set_progress_callback`); `server.py` registra uno que alimenta una cola thread-safe, y el generador async la lee con `asyncio.to_thread` para no bloquear el event loop. Sin callback registrado, el progreso cae a `utils.emit_progress()` (`stdout`), que es lo que usa `main.py`.
+- **`WS /ws/simulation`** (Fase 2): sesión persistente por conexión con estado en memoria (`SimulationSession`). Protocolo JSON versionado, documentado en el docstring de `Backend/session.py` y en `Docs/02_Backend_Python.md` §12. Los mensajes `start`/`progress`/`end` conservan exactamente el esquema del SSE (invarianza del contrato de datos). Todo error de protocolo se responde con un mensaje `error` con `code` estable y no cierra la conexión.
+- **Una simulación a la vez por proceso.** Los módulos de experimento guardan un único callback de progreso global, así que `session.exclusive_run()` serializa las simulaciones de todos los transportes: un segundo intento recibe HTTP 409 (`POST /simulate`) o el error `simulation_busy` (WebSocket).
 
 ---
 
@@ -774,8 +780,10 @@ public class SceneControllerTests
 
 ### 9.2 Tests en Python (Backend)
 
-- Carpeta `Backend/tests/`, usando `pytest`.
-- Naming: `test_[nombre_modulo].py`.
+- Carpeta `Backend/tests/`. Naming: `test_[nombre_modulo].py`.
+- Las pruebas unitarias y de bucle asíncrono (`test_session.py`, `test_ws_handler.py`) usan solo `unittest` de la biblioteca estándar y se ejecutan sin instalar nada: `python -m unittest tests.test_session tests.test_ws_handler`. Son compatibles con `pytest` si se prefiere.
+- Los scripts de integración (`test_sse_client.py`, `test_ws_client.py`) requieren el servidor corriendo y se ejecutan con `python tests/<archivo>.py`. Usan solo la biblioteca estándar, para no sumar dependencias al backend.
+- Un módulo con lógica de sesión o de protocolo debe poder probarse sin red ni framework web; por eso `session.py` no importa FastAPI.
 
 ```python
 # Backend/tests/test_wave_simulator.py
@@ -912,11 +920,12 @@ Antes de abrir un Pull Request hacia `main`:
 
 ---
 
-**Versión del documento**: 2.2.0
-**Última actualización**: 2026-08-26
+**Versión del documento**: 2.3.0
+**Última actualización**: 2026-12-03
 **Responsable**: Luis Moto
 
 **Historial de cambios**:
+- v2.3.0 — Se actualizan las secciones 2, 3, 6, 7.4 y 9.2 al estado real tras la Semana 2 y el inicio de la Fase 2: `GET /simulate/stream` deja de ser borrador; se documentan `WS /ws/simulation`, `session.py`, `ws_handler.py` y la regla de una simulación a la vez por proceso (`session.exclusive_run`); `Backend/tests/` existe y se describe cómo ejecutarlo; `Networking/`, `WebSocket/` y `XR/` dejan de figurar como vacías. Sin cambios en las reglas de nomenclatura ni de estilo.
 - v2.2.0 — Arranca la Semana 1/Fase 1 del Plan Maestro de migración (10 semanas: subproceso local → arquitectura de red centralizada). FastAPI+SSE (Fase 1) y WebSockets (Fase 2) dejan de estar "removidos por ficticios" (v2.1.0) y pasan a documentarse como el objetivo de arquitectura activo, coexistiendo con el patrón de subproceso vigente durante la transición (secciones 2, 6, 7.4 actualizadas; 7.1–7.3 sin cambios, siguen describiendo el canal vigente). Se restauran en "Referencias y Recursos" los enlaces a FastAPI/SSE/WebSocket removidos en v2.1.0, más `Pydantic` y `NativeWebSocket`. Se documenta el Singleton `SceneController` como estándar de arquitectura C# (nueva sección 5.11) — punto único de navegación/estado de escena y futuro alojamiento del cliente de red. Se actualiza la estructura de `Assets/Scripts/` a organización por capas estricta (se abandona la organización por dominio de v2.1.0/`03_Cumplimiento_y_Brechas.md` §4): se agrega `Networking/` junto a `Controllers/`, `Managers/`, `Models/`, `XR/` ya existentes. Se documenta `Backend/server.py` (nuevo) y `Backend/requirements.txt` (nuevo, ya no pendiente).
 - v2.1.0 — Corregidas las secciones 2, 6 y 7: describían un Backend con servidor FastAPI, WebSocket y esquemas Pydantic que nunca se implementó así. Se reemplazaron por la arquitectura real y vigente (Unity lanza `Backend/main.py` como subproceso CLI, progreso en vivo por streaming de `stdout` línea por línea, resultado final en `output.json` escrito atómicamente) — ver `03_Cumplimiento_y_Brechas.md` hallazgo #3. Se documentó además como pendiente la ausencia de `requirements.txt` y `Backend/tests/`.
 - v2.0.0 — Se agregó estructura raíz del monorepo, ubicación del Backend, estándar de encoding UTF-8, excepción para paquetes de terceros, nomenclatura de assets adicionales (shaders, ScriptableObjects, animación, audio, escenas, interacción XR), sección de localización, plan de migración de código legacy, y `.gitignore` ampliado (desktop.ini, archivos de IDE, secretos).

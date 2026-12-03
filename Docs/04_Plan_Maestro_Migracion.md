@@ -1,7 +1,7 @@
 # 04. Plan Maestro de Migración — Simulador Óptico VR
 
 **Tipo de documento**: Plan de proyecto (fuente: `PLAN_MAESTRO_10_SEMANAS.pdf`, fecha original 2026-08-22). Este archivo es la versión versionada en Markdown del mismo plan — vive en `Docs/` junto con el resto de la documentación técnica para que no dependa de un PDF suelto y quede sujeto a control de versiones como cualquier otro documento del proyecto.
-**Estado de ejecución**: en curso — Semana 2 completada el 2026-09-17 (+ hardening Wi-Fi el 2026-09-19). **Replanteado el 2026-10-19**: entre el 19-sep y el 19-oct (4 semanas) no se avanzó ninguna semana nueva del plan — el único commit de ese periodo (`aa1c299`, 19-sep, de Luis) fue la actualización manual de `backendUrl` en ambas escenas, sin verificación end-to-end con el visor físico ni avance de Fase 2. Fecha límite movida de 2026-11-04 (10 semanas desde el inicio) a **2026-11-25**, para absorber ese atraso de 4 semanas sin recortar el alcance de Fase 2. El cronograma de la Fase 3 sí se recorta — ver §3 y §5.1 (Replan) para el detalle y las razones de cada recorte.
+**Estado de ejecución** (actualizado 2026-12-03): la fecha límite del replan (2026-11-25) **ya venció** con la Fase 1 sin verificar en el visor y la Fase 2 solo escrita, no probada en Unity. Ver §5.2 para el estado real frente al roadmap, qué está comprobado y qué no, y qué decisión de fechas queda abierta. Contexto del replan anterior: entre el 19-sep y el 19-oct no se avanzó ninguna semana nueva del plan; el único commit de ese periodo (`aa1c299`) fue la actualización manual de `backendUrl`. Ver §3 y §5.1.
 
 ---
 
@@ -149,6 +149,57 @@ El plan original numeraba la Fase 2 en Semanas 3-5 y la Fase 3 en Semanas 6-10, 
 
 ---
 
+## 5.2 Estado real frente al roadmap (2026-12-03)
+
+### Lectura corta
+
+| | Roadmap (replan) | Estado real |
+|---|---|---|
+| Fecha límite | 2026-11-25 | **Vencida hace 8 días.** El replan no se cumplió. |
+| Fase 1 (SSE, Docker, `UnityWebRequest`) | Cerrada en Semana 3 (2026-10-20) | Código completo; **sin verificar en el visor** (B4), `docker build` sin ejecutar, `uvicorn` sin levantar con la versión actual. |
+| Fase 2.1 (`SimulationSession` + WebSocket) | Semanas 3–4 | **Escrita y probada** a nivel de lógica y de bucle de conexión; **no probada contra `uvicorn`**. |
+| Fase 2.2 (`NativeWebSocket` en Unity) | Semana 4 | **Escrita; sin compilar en Unity.** Falta instalar el paquete y el símbolo de compilación. |
+| Fase 2.3 (`TableValidator`, gating de mesa) | Semana 5 | **Escrita; sin compilar en Unity y sin cablear en ninguna escena.** Las escenas no tienen ningún `XRSocketInteractor`. |
+| Fase 3 (experimento nuevo, UI diegética, URP/PBR) | Semanas 6–8 | No iniciada. |
+
+El avance de esta etapa es de **código y de pruebas del lado del servidor**. Todo lo que depende de abrir Unity o de usar el visor sigue sin ejecutarse, y es justamente lo que decide si una fase se puede dar por cerrada.
+
+### Qué se comprobó y cómo
+
+| Componente | Cómo se comprobó | Qué no demuestra |
+|---|---|---|
+| `session.py`, `ws_handler.py` | 47 pruebas unitarias y de bucle asíncrono (`tests/test_session.py`, `tests/test_ws_handler.py`) y prueba de mutación manual con 20 defectos introducidos a propósito: 18 detectados por una aserción y 2 solo porque la suite no termina (ver `02_Backend_Python.md` §12.4). | Que `uvicorn` y `fastapi` los carguen: no se pudieron instalar. |
+| Protocolo sobre sockets reales | `tests/test_ws_client.py` (10 pruebas, cliente RFC 6455 propio en la biblioteca estándar) contra un servidor Tornado que reutiliza `ws_handler` y `session`: 10/10. | No es `uvicorn`. Es evidencia del protocolo y de la lógica, no del despliegue. |
+| Código C# nuevo | Verificación estructural (llaves y paréntesis balanceados, un tipo por archivo, nombre de archivo = tipo, GUIDs únicos, `.meta` presentes) y contraste de las firmas de XR Interaction Toolkit con su código fuente en `Library/PackageCache`. | **No se compiló.** No hay `mono`, `dotnet` ni `mcs` en el entorno de desarrollo y la red está bloqueada. Además, `NativeWebSocketTransport.cs` se escribió contra la API de NativeWebSocket recordada de memoria, porque el paquete no está en el repositorio. Puede haber errores de compilación. |
+| Comentarios/estándares | Huella del código ejecutable (sin comentarios, docstrings ni texto de cadenas) antes y después de reescribir comentarios: idéntica en `simulator.py`, `utils.py`, `main.py`, `wave_simulator.py` y en los 6 `.cs` heredados. Es una verificación hecha con scripts propios que no están en el repositorio. | Dos cambios sí alteran código ejecutable, a propósito: la propiedad `BackendUrl` en `SimulationClient.cs` y el contenido de `server.py` (nuevo endpoint, candado de ejecución única). Los mensajes de usuario de `server.py` y de los `.cs` pasaron de español a inglés (regla §1.1). |
+
+### Lo que falta para cerrar cada fase
+
+**Fase 1**
+- `pip install -r Backend/requirements.txt` y `uvicorn server:app --host 0.0.0.0`; con el servidor arriba, `python tests/test_sse_client.py` (3 pruebas).
+- `docker compose up --build` desde `Backend/`.
+- Abrir el proyecto en Unity y comprobar que no hay errores de compilación.
+- Comprobar *Player Settings > Other Settings > Allow downloads over HTTP* (`02_Backend_Python.md` §10.5, paso 4b).
+- Reconstruir el APK, instalarlo en el Quest y ejecutar una simulación por Wi-Fi (B4). Pasos en `05_Guia_Visor_Wireless.md`.
+
+**Fase 2**
+- Con el servidor arriba: `python tests/test_ws_client.py` (10 pruebas) contra `uvicorn`.
+- Instalar NativeWebSocket (*Window > Package Manager > Add package from git URL*, repositorio `endel/NativeWebSocket`, ruta `#upm`) y añadir `VIRTUALLAB_NATIVE_WEBSOCKET` en *Player Settings > Scripting Define Symbols* para Android y Standalone. Sin ambos, el cliente WebSocket informa un error y no conecta.
+- Añadir `SimulationSocketClient` al GameObject `GestorSimulacion` de `Scene_DosDet` y `Scene_TresDet` (el único que existe en esas dos escenas; `Scene_1Intro` no lo tiene); usará el `backendUrl` de `SimulationClient`.
+- Crear los `XRSocketInteractor` de la mesa y los `TablePiece` de las piezas, un `SO_TableLayout` por experimento (*Create > VirtualLab > Table Layout Config*), y cablear `TableValidator` y `TableGate`.
+- Decidir la interacción con el láser: `LaserSource.ToggleLaser()` existe pero ningún evento de escena lo invoca (los métodos del botón de las escenas solo llaman a `RunExperiment`).
+- Medir latencia con `SimulationSocketClient.Ping()` en el visor (entregable de la Semana 5 del replan).
+
+### Decisión de fechas pendiente
+
+El replan asumía arrancar el 2026-10-20. El trabajo de código de la Fase 2 se hizo en diciembre, 6 semanas después. Quedan tres caminos y la elección es del equipo, no se asume aquí:
+
+1. **Nuevo plazo**, contando las verificaciones físicas de Fase 1 y 2 como entregables propios (son lo que más tiempo real consume y lo que aún no se ha hecho).
+2. **Entregar con Fase 1 y 2 verificadas** y declarar la Fase 3 fuera de alcance, como ya preveía §5.1 para este caso.
+3. **Recortar la Fase 2 a 2.1 + 2.2** (sin gating de mesa) para llegar a una demostración de WebSocket en el visor.
+
+---
+
 ## 6. Ver también
 
 - `00_Overview_Arquitectura.md` §2 — arquitectura vigente hoy (subproceso + `stdout` + archivos), y cómo coexiste con esta migración.
@@ -156,4 +207,8 @@ El plan original numeraba la Fase 2 en Semanas 3-5 y la Fase 3 en Semanas 6-10, 
 - `02_Backend_Python.md` — detalle de los módulos que `server.py` reutiliza sin duplicar (`simulator.py`, `utils.py`).
 - `ESTANDARES_DOCUMENTACION_TECNICA.md` §2, §5.11, §6, §7.4 — cómo cada fase de este plan se traduce en convenciones de código concretas.
 - `03_Cumplimiento_y_Brechas.md` — brechas encontradas antes de que arrancara este plan; varias de sus recomendaciones pendientes (§4, folder por capas) ya se resolvieron como parte de la Semana 1.
-- §5.1 (arriba) — el replan vigente desde 2026-10-19: nueva fecha límite (2026-11-25), equipo (Nathalia + Luis), y alcance recortado de Fase 3.
+- §5.1 (arriba) — el replan del 2026-10-19: fecha límite 2026-11-25 (vencida), equipo (Nathalia + Luis), y alcance recortado de Fase 3.
+- §5.2 (arriba) — estado real frente al roadmap al 2026-12-03 y decisión de fechas pendiente.
+- `05_Guia_Visor_Wireless.md` — guía detallada de los pasos físicos del visor inalámbrico.
+- `02_Backend_Python.md` §12 — protocolo del canal WebSocket y sus pruebas.
+- `01_Frontend_Unity.md` §8 — cliente WebSocket y validación de mesa en Unity.

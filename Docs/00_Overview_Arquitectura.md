@@ -37,7 +37,9 @@ El proyecto es multi-colaborador: además de este remoto, el historial de commit
 └─────────────────────────┘                             └──────────────────────────┘
 ```
 
-**Esto NO es una arquitectura cliente-servidor con WebSocket/FastAPI** (aunque la Guía de Estándares del proyecto describe esa arquitectura en sus secciones 2, 6 y 7 — ver brecha #3 en `03_Cumplimiento_y_Brechas.md`). Es un patrón **subprocess + streaming por stdout + intercambio de archivos**, y está bien ejecutado: sencillo, sin dependencias de red, y con las protecciones que se detallan abajo. La meta a futuro corto es la conversión a **WebSocket/FastAPI**.
+> **Actualización 2026-12-03**: el diagrama y el ciclo de vida de abajo describen el patrón **subproceso + `stdout` + archivos**, que sigue vigente solo para el uso por línea de comandos (`Backend/main.py`). **Unity ya no lo usa**: `SimulationClient` hace `POST /simulate`, `SSEStreamReader` consume `GET /simulate/stream` y existe un canal WebSocket `/ws/simulation` con cliente `SimulationSocketClient` (sin compilar ni probar en Unity). Detalle y estado real en `04_Plan_Maestro_Migracion.md` §5.2, `02_Backend_Python.md` §12 y `01_Frontend_Unity.md` §8. Las secciones 2.1 y 2.2 siguen siendo correctas como descripción de `main.py`, pero ya no del cliente Unity.
+
+**Esto NO es solo una arquitectura de subproceso.** El patrón **subprocess + streaming por stdout + intercambio de archivos** descrito abajo fue el original y sigue funcionando en `main.py`, bien ejecutado: sencillo, sin dependencias de red, y con las protecciones que se detallan abajo. El objetivo oficial es **FastAPI + SSE (Fase 1) y WebSockets (Fase 2)**, ver `04_Plan_Maestro_Migracion.md`.
 
 ### 2.1 Ciclo de vida de una corrida
 

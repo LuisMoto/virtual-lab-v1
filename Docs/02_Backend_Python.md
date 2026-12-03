@@ -1,6 +1,8 @@
 # 02. Backend Python — Estado Real
 
-**Fecha de auditoría**: 2026-09-17 · **Rama**: `semana-2/integracion-red`
+**Última actualización**: 2026-12-03 · **Rama**: `semana-2/integracion-red`
+
+> **Actualización 2026-12-03 (Fase 2.1)**: se agregó el canal WebSocket `WS /ws/simulation` con `SimulationSession` (`session.py`), el bucle de conexión (`ws_handler.py`) y sus pruebas — ver §12. `POST /simulate` ahora comparte con el WebSocket un candado de ejecución única (`exclusive_run`), por lo que una segunda simulación simultánea responde HTTP 409. Lo demás de este documento sigue vigente.
 
 > Actualiza la auditoría del 2026-08-26 (rama `MVP_escenas`, antes de que existiera `server.py`). Lo de esa fecha sobre `main.py`/`utils.py`/`simulator.py`/`wave_simulator.py` en modo CLI sigue vigente — `main.py` no cambió — y se conserva abajo con las notas mínimas necesarias. Lo nuevo es todo lo de la Semana 2 del Plan Maestro, Pista A completa (A1–A4): el callback de progreso en `simulator.py`/`utils.py`, el servidor FastAPI real (`server.py`, incluyendo `GET /simulate/stream` ya no como borrador), y la Dockerización. Se agrega además, en esta misma fecha y ya con Pista A y Pista B committeadas, una pasada de *hardening* para que el escenario "visor inalámbrico" funcione de punta a punta y no solo "por partes" (§10) — motivada directamente por la pregunta de si ya estaba listo lo del Wi-Fi.
 
@@ -11,13 +13,16 @@
 ```
 Backend/
 ├── main.py                          (67 líneas — dispatcher CLI, sin cambios)
-├── utils.py                         (133 líneas — I/O compartido, validación, progreso + cola thread-safe)
-├── simulator.py                     (319 líneas — experimento Grangier/HWP + callback de progreso)
+├── utils.py                         (127 líneas — I/O compartido, validación, progreso + cola thread-safe)
+├── simulator.py                     (306 líneas — experimento Grangier/HWP + callback de progreso)
 ├── wave_simulator.py                (47 líneas — experimento Wave Interference, sin cambios)
-├── server.py                        (292 líneas — API FastAPI: POST /simulate + GET /simulate/stream real + banner de IP LAN, §10)
+├── server.py                        (238 líneas — API FastAPI: POST /simulate + GET /simulate/stream + WS /ws/simulation + banner de IP LAN, §10)
+├── session.py                       (339 líneas — SimulationSession: estado y mensajes de una conexión WebSocket, §12)
+├── ws_handler.py                    (170 líneas — bucle asíncrono de conexión WebSocket, §12)
 ├── requirements.txt                 (fastapi, uvicorn[standard])
 ├── Dockerfile                       (contenerización del backend, Fase 1.5)
 ├── .dockerignore
+├── tests/                           (test_sse_client.py, test_session.py, test_ws_handler.py, test_ws_client.py — §9, §12.4)
 ├── input.json                       (última entrada real, gitignored)
 ├── output.json                      (última salida real, gitignored)
 └── resultados_grangier_hwp_*.csv / results_grangier_hwp_*.csv
@@ -110,7 +115,7 @@ Sin cambios de contrato desde Semana 1: recibe `{"experiment": "...", "parameter
 
 ### 5.3 Limitación conocida (aceptada para este MVP)
 
-Una sola cola de progreso **global**, compartida por todas las requests — no hay una `SimulationSession` por cliente todavía (eso es Fase 2 del Plan Maestro, §2.1). Si dos clientes corrieran simulaciones al mismo tiempo verían una mezcla del progreso de ambas. Se acepta porque el modelo de uso real es un único visor VR disparando un experimento a la vez desde el GameObject "Boton" (`SimulationControllerVR.RunGrangierSimulation()`), no un servicio multi-usuario. Documentado también como comentario en el propio `server.py`.
+El SSE lee una sola cola de progreso **global**, compartida por todas las peticiones HTTP, y `simulator.py` guarda un único callback de progreso global. Por eso desde la Fase 2 una simulación a la vez es una regla del proceso: `session.exclusive_run()` la hace cumplir para HTTP y WebSocket (una segunda simulación recibe HTTP 409 o el error `simulation_busy`), de modo que el progreso de dos clientes ya no se mezcla. Lo que sigue sin existir es concurrencia real: dos visores no pueden simular a la vez. Se acepta porque el modelo de uso es un único visor disparando un experimento a la vez desde el GameObject "Boton" (`SimulationControllerVR.RunGrangierSimulation()`).
 
 ## 6. `wave_simulator.py` — experimento Wave Interference
 
@@ -127,7 +132,7 @@ Sin cambios — sigue aplicando únicamente a `main.py`. `server.py` no lee `inp
 - Base `python:3.10-slim` — misma versión de Python que corre localmente en esta auditoría, elegida a propósito para no introducir diferencias de comportamiento entre el entorno de desarrollo y el contenedor.
 - Copia `requirements.txt` antes que el resto del código, para cachear la capa de `pip install` mientras no cambien las dependencias.
 - Corre como usuario sin privilegios (`appuser`), no como root.
-- `CMD` usa `uvicorn server:app --host 0.0.0.0 --port 8000` directamente — **no** el bloque `if __name__ == "__main__"` de `server.py` (que usa `host="127.0.0.1"` y `reload=True`, pensado para desarrollo local). `--host 0.0.0.0` es lo que hace que el puerto publicado sea alcanzable desde fuera del contenedor.
+- `CMD` usa `uvicorn server:app --host 0.0.0.0 --port 8000` directamente — **no** el bloque `if __name__ == "__main__"` de `server.py`, que añade `reload=True` y está pensado para desarrollo local. `--host 0.0.0.0` es lo que hace que el puerto publicado sea alcanzable desde fuera del contenedor.
 
 ```bash
 cd Backend
@@ -206,13 +211,84 @@ Todo lo de arriba (§10.1–§10.4) ya está en el código, committeado. Lo que 
 2. **Firewall de Windows** (si el backend corre en una PC con Windows): la primera vez que corra `uvicorn`/`python server.py`, Windows puede mostrar un aviso de "Firewall de Windows Defender" preguntando si permitir el acceso — hay que aceptarlo (redes privadas al menos) para que el puerto 8000 acepte conexiones entrantes desde el Quest. Si ese aviso no aparece o se rechazó por error, el Quest se quedará sin poder conectar sin ningún mensaje claro del lado de Unity.
 3. **Levantar el backend y leer el banner**: correr `uvicorn server:app --host 0.0.0.0 --reload` (o `docker compose up --build`, §8) y anotar la IP que imprime el banner nuevo (§10.2) — algo como `http://192.168.1.50:8000`.
 4. **Actualizar `backendUrl` en Unity**: en el Inspector, sobre el GameObject que tiene `SimulationClient` y `SSEStreamReader` (en ambas escenas, `Scene_DosDet.unity` y `Scene_TresDet.unity`), cambiar el campo `backendUrl` de ambos componentes de `http://localhost:8000` a la URL del paso 3. Deben coincidir entre sí.
+4b. **Permitir HTTP en Unity**: Edit > Project Settings > Player > Other Settings > Configuration > *Allow downloads over HTTP*. Si el desplegable muestra *Not allowed* (en `ProjectSettings.asset` figura `insecureHttpOption: 0`), `UnityWebRequest` hacia `http://` puede rechazarse con un error del tipo "Insecure connection not allowed", incluso en el Editor. Elegir *Always allowed* (o *Development builds only* si solo se instalan builds de desarrollo). Cambiarlo desde el desplegable de Unity, no editando `ProjectSettings.asset` a mano. Este punto no se pudo comprobar desde el entorno donde se escribió el código.
 5. **Reconstruir y reinstalar el APK en el Quest**: el fix de `AndroidManifest.xml`/`useCustomMainManifest` (§10.3) solo toma efecto en un build nuevo — no en un APK ya instalado. Hace falta abrir el proyecto en el Editor de Unity (2022.3.62f3), File > Build Settings > Android > Build (o Build and Run con el Quest conectado por USB/ADB), y reinstalar. Si el Quest ya tiene una versión instalada de antes de este fix, esa versión seguirá bloqueando el tráfico HTTP aunque el resto de la red esté bien configurada.
 
-Ningún paso de esta lista es de diseño ni de código — son verificación/ejecución de una sola vez. Si después de los 5 pasos algo sigue sin conectar, lo más probable es el paso 1 (aislamiento de clientes del router) o un error de tipeo en la IP del paso 4.
+Ningún paso de esta lista es de diseño ni de código — son verificación/ejecución de una sola vez. Si después de los pasos algo sigue sin conectar, revisar en este orden: el paso 1 (aislamiento de clientes del router), un error de tipeo o una IP desactualizada en el paso 4 (la IP de la PC cambia con la red), y el paso 4b. Una guía más detallada de cada paso está en `05_Guia_Visor_Wireless.md`.
 
-## 11. Ver también
+## 11. Pendiente de verificación en una máquina con red
+
+Lo siguiente no se pudo ejecutar donde se escribió el código y sigue sin comprobarse:
+
+| Qué | Por qué falta | Cómo comprobarlo |
+|---|---|---|
+| `uvicorn server:app` levantando con el endpoint WebSocket | `fastapi` y `uvicorn` no se pudieron instalar (red bloqueada hacia `pypi.org`). | `pip install -r requirements.txt` y `uvicorn server:app --host 0.0.0.0`; ver la salida del banner de IP. |
+| Pruebas de integración contra el servidor real | Dependen del punto anterior. | Con el servidor corriendo: `python tests/test_sse_client.py` y `python tests/test_ws_client.py`. Deben pasar 3/3 y 10/10. |
+| `docker build` / `docker run` | `docker` no está instalado en el entorno de desarrollo. | `docker compose up --build` desde `Backend/`. |
+
+Lo que sí se verificó está en §9 (A1/A2) y §12.4 (WebSocket).
+
+## 12. Canal WebSocket — Fase 2.1
+
+### 12.1 Qué es y por qué existe
+
+`WS /ws/simulation` es una conexión persistente por visor. A diferencia de `POST /simulate` (una petición, una respuesta), mantiene estado en el servidor entre mensajes: el ángulo actual del half-wave plate, si la mesa fue validada y si hay una simulación en curso. Es la base de la manipulación física continua que describe el entregable 2.1 del Plan Maestro.
+
+| Archivo | Responsabilidad |
+|---|---|
+| `session.py` | `SimulationSession`: estado en memoria y validación de cada mensaje. No depende de ningún framework web, por eso se prueba con `unittest` sin instalar nada. También define `exclusive_run()`, el candado que serializa las simulaciones de todo el proceso. |
+| `ws_handler.py` | `serve_connection()`: bucle asíncrono de una conexión. Recibe y envía a través de dos funciones, no de un objeto de FastAPI. `serve_websocket()` adapta el `WebSocket` de Starlette a esas funciones. |
+| `server.py` | Registra la ruta `/ws/simulation` y llama a `serve_websocket()`. |
+
+### 12.2 Protocolo (versión 1)
+
+Mensajes JSON de texto, un objeto por mensaje, con un campo `type`. El esquema completo está en el docstring de `session.py`.
+
+| Cliente → servidor | Efecto |
+|---|---|
+| `{"type": "ping", "token": "..."}` | Responde `pong` con el mismo `token`; sirve para medir latencia. |
+| `{"type": "update", "component": "hwp", "value": 22.5}` | Guarda el ángulo del HWP (−360 a 360). Responde `state`. |
+| `{"type": "table_state", "valid": true}` | Informa si la mesa está validada. Responde `state`. |
+| `{"type": "run", "experiment": "grangier_hwp", "parameters": {...}}` | Barrido completo. Requiere mesa válida. |
+| `{"type": "measure", "experiment": "grangier_hwp", "parameters": {...}}` | Una sola medición en el ángulo guardado. Requiere mesa válida. |
+| `{"type": "cancel"}` | Aborta la simulación en curso en la siguiente emisión de progreso. |
+
+| Servidor → cliente | Contenido |
+|---|---|
+| `session_started` | `session_id` y `protocol_version`. Es siempre el primer mensaje. |
+| `state` | `hwp_angle_deg`, `table_valid`, `running`. |
+| `start`, `progress`, `end` | Los mismos payloads que emite `simulator.py` y que ya viajan por SSE — **el contrato de datos no cambia** (Plan Maestro §4). |
+| `result` | El sobre de respuesta del experimento (`status`, `results`, `meta`) más `type: "result"`. Siempre es el último mensaje de una simulación. |
+| `error` | `code` estable, `message` legible y `request` con el `type` del mensaje que lo causó (se omite si el mensaje no pudo decodificarse). |
+
+Códigos de error: `invalid_json`, `invalid_message`, `unknown_message_type`, `unknown_component`, `invalid_value`, `invalid_field`, `table_not_validated`, `unknown_experiment`, `simulation_busy`, `session_closed`, `internal_error`.
+
+Una simulación cancelada no emite `end`: su `result` trae un sobre con `status: "error"` y mensaje `Simulation cancelled.`. Un error de protocolo nunca cierra la conexión.
+
+### 12.3 Decisiones de diseño
+
+- **Una sola cola de salida por conexión.** Todo lo que se envía al cliente pasa por una cola que drena una única tarea. El progreso llega desde el hilo de la simulación con `call_soon_threadsafe`, que conserva el orden de llegada; así `result` nunca se adelanta a un `progress`. Con `asyncio.run_coroutine_threadsafe` por cada mensaje (la primera versión) ese orden no estaba garantizado.
+- **Gating de mesa también en el servidor.** `run` y `measure` se rechazan con `table_not_validated` hasta que el cliente informe `table_state` válido. La validación local en Unity (§2.3 del Plan) evita tráfico inútil; la del servidor evita que un cliente defectuoso o malicioso se la salte.
+- **Una simulación a la vez en todo el proceso.** `simulator.py` guarda un único callback de progreso global, así que dos simulaciones simultáneas se mezclarían. `exclusive_run()` lo impide para HTTP y WebSocket: el segundo intento recibe `simulation_busy` (WebSocket) o HTTP 409 (`POST /simulate`).
+- **Desconexión limpia.** Al cerrarse la conexión, la sesión se marca cerrada, lo que cancela la simulación en curso en su siguiente emisión de progreso; `serve_connection()` espera a que el hilo termine antes de volver, para que el candado quede libre.
+- **El callback de progreso se restaura.** `SimulationSession` guarda el callback que había antes y lo repone al terminar, de modo que una corrida por WebSocket no deja al SSE sin su cola.
+
+### 12.4 Pruebas y qué cubren
+
+| Archivo | Tipo | Cobertura | Estado |
+|---|---|---|---|
+| `tests/test_session.py` | Unitarias, sin red | Validación de cada mensaje, ángulo (límites, NaN, booleanos), gating, `measure`, cancelación, cierre, candado entre hilos. | 26 pruebas, pasan |
+| `tests/test_ws_handler.py` | Bucle asíncrono con transporte falso en memoria | Orden `start → progress → end → result`, errores con código sin cerrar la conexión, cargas hostiles (enteros gigantes, anidamiento extremo, `NaN`), excepción inesperada en un manejador, `measure`, cancelación, segunda simulación rechazada, desconexión a mitad de corrida, adaptador de Starlette con un doble. | 21 pruebas, pasan |
+| `tests/test_ws_client.py` | Integración por sockets crudos (RFC 6455 en la biblioteca estándar) | Mismo recorrido contra un servidor real, incluidos dos clientes simultáneos. | 10/10 contra un servidor de **Tornado** con el mismo `ws_handler`; **no ejecutadas contra `uvicorn`** |
+
+Además se aplicó una prueba de mutación manual (el script no se incluye en el repositorio): se introdujeron 20 defectos deliberados, uno a la vez, en `session.py` y `ws_handler.py` (quitar el gating, no liberar el candado, desordenar el progreso, no esperar al hilo al desconectar, dejar escapar excepciones de `json.loads` o de `float()`, etc.). Resultado: 18 los detecta una aserción que falla, con un mensaje que apunta a la causa; 2 solo porque la suite no termina dentro del límite con que se midieron (el progreso que se escribe en la cola de salida desde el hilo de la simulación sin pasar por el bucle de eventos, que la cola ordenada de §12.3 evita, y el candado que nunca se libera): detectados, pero con la señal más débil. Las primeras versiones de las pruebas dejaron pasar 4 defectos (la desconexión no cerraba la sesión; la segunda simulación no se rechazaba; las dos fugas de excepción con cargas hostiles); se añadieron pruebas para cada uno.
+
+**Qué no se probó**: el código que une `serve_websocket()` con `fastapi.WebSocket` real (se probó con un doble que imita su interfaz, no con la clase de Starlette) y el arranque de `uvicorn`. Son los primeros dos puntos de §11.
+
+## 13. Ver también
 
 - `00_Overview_Arquitectura.md` §2 — ciclo de vida completo de una corrida (Unity ↔ Python).
 - `01_Frontend_Unity.md` §2 — cómo consume Unity estas mismas líneas de progreso y el `output.json`.
-- `03_Cumplimiento_y_Brechas.md` — brecha entre esta arquitectura y la descrita en la Guía de Estándares. **Nota**: no se auditó en esta pasada; puede estar desactualizado respecto a lo de Semana 2 documentado aquí.
-- `04_Plan_Maestro_Migracion.md` §5 (Fase 1) — entregables 1.3 (FastAPI+SSE) y 1.5 (Docker), documentados aquí ya como completos, no como pendientes; incluye también la pasada de hardening de §10.
+- `03_Cumplimiento_y_Brechas.md` — brecha entre esta arquitectura y la descrita en la Guía de Estándares. **Nota**: no se auditó en esta pasada; puede estar desactualizado respecto a lo de Semana 2 y Fase 2 documentado aquí.
+- `04_Plan_Maestro_Migracion.md` §5 y §5.2 — estado de avance de las Fases 1 y 2 frente al cronograma vigente.
+- `05_Guia_Visor_Wireless.md` — guía paso a paso de los pasos físicos del visor inalámbrico (§10.5).
