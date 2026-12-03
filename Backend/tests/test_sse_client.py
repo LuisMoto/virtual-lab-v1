@@ -41,7 +41,7 @@ def _post_simulate(num_pulses=300, num_runs=2, experiment="grangier_hwp"):
         conn.close()
 
 
-def _read_sse_events(resp, max_events=500):
+def _read_sse_events(resp, max_events=5000):
     """Reads ``data:`` frames from an open SSE response.
 
     Stops at an event of type ``end``, after ``max_events`` events, or when the
